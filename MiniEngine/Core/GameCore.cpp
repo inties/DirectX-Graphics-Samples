@@ -48,6 +48,7 @@ namespace GameCore
     void TerminateApplication( IGameApp& game )
     {
         g_CommandManager.IdleGPU();
+        EngineProfiling::CollectGpuTimes();
 
         game.Cleanup();
 
@@ -56,6 +57,7 @@ namespace GameCore
 
     bool UpdateApplication( IGameApp& game )
     {
+        EngineProfiling::BeginFrame();
         EngineProfiling::Update();
 
         float DeltaTime = Graphics::GetFrameTime();
@@ -64,6 +66,7 @@ namespace GameCore
         EngineTuning::Update(DeltaTime);
         
         game.Update(DeltaTime);
+        EngineProfiling::MarkUpdateEnd();
         game.RenderScene();
 
         PostEffects::Render();
@@ -82,6 +85,7 @@ namespace GameCore
         UiContext.Finish();
 
         Display::Present();
+        EngineProfiling::EndFrame();
 
         return !game.IsDone();
     }

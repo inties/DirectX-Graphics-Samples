@@ -487,7 +487,9 @@ void Display::Present(void)
 
     UINT PresentInterval = s_EnableVSync ? std::min(4, (int)Round(s_FrameTime * 60.0f)) : 0;
 
+    EngineProfiling::MarkPresentStart();
     s_SwapChain1->Present(PresentInterval, 0);
+    EngineProfiling::MarkPresentEnd();
 
     g_CurrentBuffer = (g_CurrentBuffer + 1) % SWAP_CHAIN_BUFFER_COUNT;
 
@@ -533,6 +535,11 @@ void Display::Present(void)
 uint64_t Graphics::GetFrameCount(void)
 {
     return s_FrameIndex;
+}
+
+bool Display::IsVSyncEnabled(void)
+{
+    return s_EnableVSync;
 }
 
 float Graphics::GetFrameTime(void)

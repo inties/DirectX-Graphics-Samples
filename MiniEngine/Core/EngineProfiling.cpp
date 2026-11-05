@@ -19,6 +19,7 @@
 #include "GameInput.h"
 #include "GpuTimeManager.h"
 #include "CommandContext.h"
+#include "BufferManager.h"
 #include <vector>
 #include <unordered_map>
 #include <array>
@@ -34,6 +35,16 @@ namespace EngineProfiling
     bool Paused = false;
 }
 
+namespace
+{
+    std::array<EngineProfiling::FrameTiming, 512> s_FrameTimings;
+    EngineProfiling::FrameTiming* s_CurrentFrame = nullptr;
+    int64_t s_StartTick = 0;
+    int64_t s_FrameStartTick = 0;
+    int64_t s_PreviousFrameStartTick = 0;
+    int64_t s_PresentStartTick = 0;
+}
+
 class StatHistory
 {
 public:
@@ -46,6 +57,7 @@ public:
         m_Average = 0.0f;
         m_Minimum = 0.0f;
         m_Maximum = 0.0f;
+        m_Recent = 0.0f;
     }
 
     void RecordStat( uint32_t FrameIndex, float Value )
@@ -195,7 +207,8 @@ class NestedTimingTree
 {
 public:
     NestedTimingTree( const wstring& name, NestedTimingTree* parent = nullptr )
-        : m_Name(name), m_Parent(parent), m_IsExpanded(false), m_IsGraphed(false), m_GraphHandle(PERF_GRAPH_ERROR) {}
+        : m_Name(name), m_Parent(parent), m_IsExpanded(false), m_StartTick(0), m_EndTick(0),
+          m_IsGraphed(false), m_GraphHandle(PERF_GRAPH_ERROR) {}
 
     NestedTimingTree* GetChild( const wstring& name )
     {
@@ -303,7 +316,7 @@ public:
         Context->PIXEndEvent();
     }
 
-    void GatherTimes(uint32_t FrameIndex)
+    void GatherTimes(uint32_t FrameIndex, bool Gpu)
     {
         if (sm_SelectedScope == this)
         {
@@ -312,17 +325,20 @@ public:
         if (EngineProfiling::Paused)
         {
             for (auto node : m_Children)
-                node->GatherTimes(FrameIndex);
+                node->GatherTimes(FrameIndex, Gpu);
             return;
         }
-        m_CpuTime.RecordStat(FrameIndex, 1000.0f * (float)SystemTime::TimeBetweenTicks(m_StartTick, m_EndTick));
-        m_GpuTime.RecordStat(FrameIndex, 1000.0f * m_GpuTimer.GetTime());
+        if (Gpu)
+            m_GpuTime.RecordStat(FrameIndex, 1000.0f * m_GpuTimer.GetTime());
+        else
+        {
+            m_CpuTime.RecordStat(FrameIndex, 1000.0f * (float)SystemTime::TimeBetweenTicks(m_StartTick, m_EndTick));
+            m_StartTick = 0;
+            m_EndTick = 0;
+        }
 
         for (auto node : m_Children)
-            node->GatherTimes(FrameIndex);
-
-        m_StartTick = 0;
-        m_EndTick = 0;
+            node->GatherTimes(FrameIndex, Gpu);
     }
 
     void SumInclusiveTimes(float& cpuTime, float& gpuTime)
@@ -343,17 +359,37 @@ public:
     {
         uint32_t FrameIndex = (uint32_t)Graphics::GetFrameCount();
 
-        GpuTimeManager::BeginReadBack();
-        sm_RootScope.GatherTimes(FrameIndex);
-        s_FrameDelta.RecordStat(FrameIndex, GpuTimeManager::GetTime(0));
-        GpuTimeManager::EndReadBack();
+        sm_RootScope.GatherTimes(FrameIndex - 1, false);
+        ReadGpuTimes();
 
         float TotalCpuTime, TotalGpuTime;
         sm_RootScope.SumInclusiveTimes(TotalCpuTime, TotalGpuTime);
         s_TotalCpuTime.RecordStat(FrameIndex, TotalCpuTime);
-        s_TotalGpuTime.RecordStat(FrameIndex, TotalGpuTime);
+        const auto* previous = EngineProfiling::GetFrameTiming(uint64_t(FrameIndex) - 1);
+        if (previous)
+            s_FrameDelta.RecordStat(FrameIndex, previous->FrameMs / 1000.0f);
 
-        GraphRenderer::Update(XMFLOAT2(TotalCpuTime, TotalGpuTime), 0, GraphType::Global);
+        GraphRenderer::Update(XMFLOAT2(TotalCpuTime, s_TotalGpuTime.GetLast()), 0, GraphType::Global);
+    }
+
+    static void ReadGpuTimes()
+    {
+        while (GpuTimeManager::BeginReadBack())
+        {
+            const uint64_t frameIndex = GpuTimeManager::GetReadBackFrameIndex();
+            const float gpuMs = 1000.0f * GpuTimeManager::GetTime(0);
+            sm_RootScope.GatherTimes((uint32_t)frameIndex, true);
+            if (!EngineProfiling::Paused)
+                s_TotalGpuTime.RecordStat((uint32_t)frameIndex, gpuMs);
+            auto& frame = s_FrameTimings[frameIndex % s_FrameTimings.size()];
+            if (frame.FrameIndex == frameIndex)
+            {
+                frame.GpuMs = gpuMs;
+                frame.ComputeMs = 1000.0f * GpuTimeManager::GetComputeFrameTime();
+                frame.Status = EngineProfiling::GpuStatus::Ready;
+            }
+            GpuTimeManager::EndReadBack();
+        }
     }
 
     static float GetTotalCpuTime(void) { return s_TotalCpuTime.GetAvg(); }
@@ -425,6 +461,68 @@ namespace EngineProfiling
     BoolVar DrawProfiler("Display Profiler", false);
     //BoolVar DrawPerfGraph("Display Performance Graph", false);
     const bool DrawPerfGraph = false;
+
+    double GetTimeSeconds()
+    {
+        return s_StartTick ? SystemTime::TimeBetweenTicks(s_StartTick, SystemTime::GetCurrentTick()) : 0.0;
+    }
+
+    void BeginFrame()
+    {
+        s_FrameStartTick = SystemTime::GetCurrentTick();
+        if (!s_StartTick)
+            s_StartTick = s_FrameStartTick;
+        // Assign the interval to the frame whose work it contains, not the next frame.
+        if (s_CurrentFrame && s_CurrentFrame->Complete)
+            s_CurrentFrame->FrameMs = float(1000.0 * SystemTime::TimeBetweenTicks(s_PreviousFrameStartTick, s_FrameStartTick));
+        const uint64_t index = Graphics::GetFrameCount();
+        s_CurrentFrame = &s_FrameTimings[index % s_FrameTimings.size()];
+        *s_CurrentFrame = FrameTiming();
+        s_CurrentFrame->FrameIndex = index;
+        s_CurrentFrame->TimeSeconds = SystemTime::TimeBetweenTicks(s_StartTick, s_FrameStartTick);
+        s_PreviousFrameStartTick = s_FrameStartTick;
+        s_CurrentFrame->RenderWidth = g_SceneColorBuffer.GetWidth();
+        s_CurrentFrame->RenderHeight = g_SceneColorBuffer.GetHeight();
+        s_CurrentFrame->DisplayWidth = g_DisplayWidth;
+        s_CurrentFrame->DisplayHeight = g_DisplayHeight;
+        s_CurrentFrame->VSync = Display::IsVSyncEnabled();
+    }
+
+    void MarkUpdateEnd()
+    {
+        s_CurrentFrame->UpdateMs = float(1000.0 * SystemTime::TimeBetweenTicks(s_FrameStartTick, SystemTime::GetCurrentTick()));
+    }
+
+    void MarkPresentStart()
+    {
+        GpuTimeManager::EndFrame();
+        s_PresentStartTick = SystemTime::GetCurrentTick();
+    }
+
+    void MarkPresentEnd()
+    {
+        s_CurrentFrame->PresentMs = float(1000.0 * SystemTime::TimeBetweenTicks(s_PresentStartTick, SystemTime::GetCurrentTick()));
+    }
+
+    void EndFrame()
+    {
+        // The final frame has no next frame-start; retain its measured loop duration.
+        s_CurrentFrame->FrameMs = float(1000.0 * SystemTime::TimeBetweenTicks(s_FrameStartTick, SystemTime::GetCurrentTick()));
+        s_CurrentFrame->CpuMs = s_CurrentFrame->FrameMs - s_CurrentFrame->PresentMs;
+        s_CurrentFrame->RenderMs = s_CurrentFrame->CpuMs - s_CurrentFrame->UpdateMs;
+        s_CurrentFrame->Complete = true;
+    }
+
+    const FrameTiming* GetFrameTiming(uint64_t frameIndex)
+    {
+        const auto& frame = s_FrameTimings[frameIndex % s_FrameTimings.size()];
+        return frame.FrameIndex == frameIndex && frame.Complete ? &frame : nullptr;
+    }
+
+    void CollectGpuTimes()
+    {
+        NestedTimingTree::ReadGpuTimes();
+    }
     
     void Update( void )
     {
@@ -434,6 +532,8 @@ namespace EngineProfiling
             Paused = !Paused;
         }
         NestedTimingTree::UpdateTimes();
+        if (!GpuTimeManager::BeginFrame(Graphics::GetFrameCount()))
+            s_CurrentFrame->Status = GpuStatus::Skipped;
     }
 
     void BeginBlock(const wstring& name, CommandContext* Context)
@@ -458,7 +558,8 @@ namespace EngineProfiling
         
         float cpuTime = NestedTimingTree::GetTotalCpuTime();
         float gpuTime = NestedTimingTree::GetTotalGpuTime();
-        float frameRate = 1.0f / NestedTimingTree::GetFrameDelta();
+        const float delta = NestedTimingTree::GetFrameDelta();
+        float frameRate = delta > 0.0f ? 1.0f / delta : 0.0f;
 
         Text.DrawFormattedString( "CPU %7.3f ms, GPU %7.3f ms, %3u Hz\n",
             cpuTime, gpuTime, (uint32_t)(frameRate + 0.5f));

@@ -14,12 +14,41 @@
 #pragma once
 
 #include <string>
+#include <cstdint>
 #include "TextRenderer.h"
 
 class CommandContext;
 
 namespace EngineProfiling
 {
+    enum class GpuStatus { Pending, Ready, Skipped };
+
+    struct FrameTiming
+    {
+        uint64_t FrameIndex = UINT64_MAX;
+        double TimeSeconds = 0.0;
+        float FrameMs = 0.0f;
+        float CpuMs = 0.0f;
+        float UpdateMs = 0.0f;
+        float RenderMs = 0.0f;
+        float PresentMs = 0.0f;
+        float GpuMs = 0.0f;
+        float ComputeMs = 0.0f;
+        uint32_t RenderWidth = 0, RenderHeight = 0;
+        uint32_t DisplayWidth = 0, DisplayHeight = 0;
+        bool VSync = false;
+        bool Complete = false;
+        GpuStatus Status = GpuStatus::Pending;
+    };
+
+    void BeginFrame();
+    void MarkUpdateEnd();
+    void MarkPresentStart();
+    void MarkPresentEnd();
+    void EndFrame();
+    void CollectGpuTimes();
+    const FrameTiming* GetFrameTiming(uint64_t frameIndex);
+    double GetTimeSeconds();
     void Update();
 
     void BeginBlock(const std::wstring& name, CommandContext* Context = nullptr);

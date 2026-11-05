@@ -267,6 +267,8 @@ namespace
     RootSignature s_RootSignature;
     GraphicsPSO s_RenderPerfGraphPSO(L"Graph Renderer: Render Perf Graph PSO");
     GraphicsPSO s_GraphBackgroundPSO(L"Graph Renderer: Render Graph Background PSO");
+    GraphicsPSO s_HistoryPSO(L"Graph Renderer: History");
+    GraphicsPSO s_HistoryBackgroundPSO(L"Graph Renderer: History Background");
     uint32_t s_FrameID;
     GraphVector GlobalGraphs = GraphVector(2, 1);
     GraphVector ProfileGraphs = GraphVector(MAX_ACTIVE_PROFILE_GRAPHS, PROFILE_DEBUG_VAR_COUNT);
@@ -309,6 +311,15 @@ void GraphRenderer::Initialize( void )
     s_GraphBackgroundPSO.SetPrimitiveTopologyType(D3D12_PRIMITIVE_TOPOLOGY_TYPE_TRIANGLE);
     s_GraphBackgroundPSO.SetVertexShader(g_pPerfGraphBackgroundVS, sizeof(g_pPerfGraphBackgroundVS));
     s_GraphBackgroundPSO.Finalize();
+
+    s_HistoryPSO = s_RenderPerfGraphPSO;
+    s_HistoryPSO.SetDepthStencilState(DepthStateDisabled);
+    s_HistoryPSO.SetRenderTargetFormats(1, &g_OverlayBuffer.GetFormat(), DXGI_FORMAT_UNKNOWN);
+    s_HistoryPSO.Finalize();
+    s_HistoryBackgroundPSO = s_GraphBackgroundPSO;
+    s_HistoryBackgroundPSO.SetDepthStencilState(DepthStateDisabled);
+    s_HistoryBackgroundPSO.SetRenderTargetFormats(1, &g_OverlayBuffer.GetFormat(), DXGI_FORMAT_UNKNOWN);
+    s_HistoryBackgroundPSO.Finalize();
 
     s_FrameID = 0;
 
@@ -513,6 +524,46 @@ void GraphRenderer::RenderGraphs(GraphicsContext& Context, GraphType Type)
 void GraphRenderer::SetSelectedIndex(uint32_t selectedIndex)
 {
     s_SelectedTimerIndex = selectedIndex;
+}
+
+void GraphRenderer::DrawHistory(GraphicsContext& Context, const float* Values, uint32_t Count,
+    const D3D12_VIEWPORT& Viewport, float MaxValue, Color LineColor, bool Background)
+{
+    ASSERT(Count >= 2 && (Count & (Count - 1)) == 0);
+    Context.SetRootSignature(s_RootSignature);
+    Context.SetRenderTarget(g_OverlayBuffer.GetRTV());
+    Context.SetViewport(Viewport);
+    Context.SetScissor(0, 0, g_OverlayBuffer.GetWidth(), g_OverlayBuffer.GetHeight());
+    CBGraph constants = {};
+    constants.RGB[0] = LineColor.R();
+    constants.RGB[1] = LineColor.G();
+    constants.RGB[2] = LineColor.B();
+    constants.RcpXScale = 2.0f / float(Count - 1);
+    constants.NodeCount = Count;
+    Context.SetDynamicConstantBufferView(0, sizeof(constants), &constants);
+    Context.SetDynamicSRV(2, sizeof(float) * Count, Values);
+    Context.SetConstants(3, 0, 1.0f / MaxValue, 0);
+    if (Background)
+    {
+        Context.SetPipelineState(s_HistoryBackgroundPSO);
+        Context.SetPrimitiveTopology(D3D_PRIMITIVE_TOPOLOGY_TRIANGLESTRIP);
+        Context.Draw(4);
+    }
+    Context.SetPipelineState(s_HistoryPSO);
+    Context.SetPrimitiveTopology(D3D_PRIMITIVE_TOPOLOGY_LINESTRIP);
+    // Missing queries must not appear as zero-cost frames or connect across a gap.
+    uint32_t start = 0;
+    while (start < Count)
+    {
+        while (start < Count && Values[start] < 0.0f)
+            ++start;
+        uint32_t end = start;
+        while (end < Count && Values[end] >= 0.0f)
+            ++end;
+        if (end - start >= 2)
+            Context.Draw(end - start, start);
+        start = end;
+    }
 }
 
 //---------------------------------------------------------------------
