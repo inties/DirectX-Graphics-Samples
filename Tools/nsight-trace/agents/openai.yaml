@@ -1,0 +1,4 @@
+interface:
+  display_name: "Nsight 性能采集"
+  short_description: "对游戏任意运行片段采集 CPU/GPU 时间线，生成报告并保留 Nsight 原生 trace"
+  default_prompt: "使用 $nsight-trace 对当前游戏采集一段性能 trace，先询问必要选项，再生成报告并保留原生数据。"

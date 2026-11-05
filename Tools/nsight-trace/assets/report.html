@@ -1,0 +1,39 @@
+<!doctype html>
+<html lang="zh-CN"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Nsight 性能采集 · __CAPTURE_ID__</title>
+<style>
+:root{font:15px/1.65 system-ui,"Microsoft YaHei",sans-serif;color:#dce5f4;background:#101725}*{box-sizing:border-box}body{max-width:1380px;margin:auto;padding:32px}h1{font-size:27px;margin:0}h2{font-size:19px;margin:0 0 12px}p{margin:8px 0}a{color:#80c8ff}small,.muted{color:#a4b1c7}.card{background:#182337;border:1px solid #2c3c56;border-radius:12px;padding:20px;margin:18px 0}.badge{border-radius:6px;padding:3px 10px;display:inline-block;background:#33465f}.passed{background:#12624e}.limited{background:#80591a}.failed{background:#8b3646}.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(210px,1fr));gap:12px}.metric{padding:13px;background:#101a2b;border-radius:8px}.metric strong{font-size:23px;display:block}table{width:100%;border-collapse:collapse;text-align:left}th,td{border-bottom:1px solid #2b3b53;padding:8px;vertical-align:top}th{color:#a9b9cf;font-weight:500}td{overflow-wrap:anywhere}button{background:#263f60;border:1px solid #496789;color:#e5effe;border-radius:6px;padding:6px 12px;cursor:pointer}button:hover{background:#38587f}input[type=range]{width:calc(100% - 130px)}canvas{width:100%;height:150px;display:block;background:#101a2b;border-radius:5px}.lane{height:64px}.row{display:flex;gap:12px;align-items:center;flex-wrap:wrap}.scroll{overflow:auto;max-height:470px}code{font:12px/1.4 Consolas,monospace;color:#abcff8}li{margin:5px 0}.evidence{border-left:3px solid #69b9ed;padding:6px 14px;margin:14px 0}.hide{display:none}#hover{min-height:25px;color:#9ed3ff}.path{overflow-wrap:anywhere}
+</style>
+<h1>性能采集报告</h1><p class="muted">__CAPTURE_ID__ · 离线报告 · 原始时间区间与目标进程可追溯</p>
+<div class="card"><div class="row"><h2>采集质量</h2><span id="quality" class="badge"></span></div><div id="meta"></div><ul id="issues"></ul><div class="grid" id="metrics"></div></div>
+<div class="card"><h2>结论与证据</h2><div id="findings"></div></div>
+<div class="card" id="charts"><h2>连续时间线</h2><p class="muted">CPU 行表示该线程被调度运行；GPU 行表示对应队列事件的区间并集。概览按时间分箱，百分比表示箱内覆盖率。各行允许重叠，不能相加。</p><div class="row"><button id="reset">全段</button><span id="range"></span></div><p class="row">开始 <input id="left" type="range" min="0" max="1000" value="0">结束 <input id="right" type="range" min="0" max="1000" value="1000"></p><div id="hover"></div><div id="lanes"></div></div>
+<div class="card"><h2>慢帧片段</h2><p class="muted">使用相邻 Present 起点计算间隔；点击时间范围定位。数据缺失时不以提交间隔替代帧间隔。</p><div class="scroll"><table id="frames"></table></div></div>
+<div class="card"><h2>CPU 热点</h2><p class="muted">包含该函数的调用栈样本数 / 目标进程有效 CPU 样本数。属于 inclusive 采样占比，同一个样本可包含多个函数，各行不能相加。</p><div class="scroll"><table id="cpu"></table></div></div>
+<div class="card"><h2>GPU 队列与阶段</h2><table id="gpu"></table><table id="passes"></table></div>
+<div class="card"><h2>原生 trace 与复查</h2><div id="files"></div><p>在对应版本的 Nsight 中打开原生文件，再定位报告引用的时间范围。<b>报告相对时间 0</b> 对应原生 trace 中的 <code id="origin"></code> ns。系统时间线与 GPU 深入采集若来自不同运行，必须分别判断。</p><p class="muted">analysis.json 保留归一化证据，capture.json 保留采集参数和质量状态。报告中的概览压缩不影响完整证据统计。</p><details><summary>采集参数与诊断</summary><pre id="details" style="white-space:pre-wrap"></pre></details></div>
+<script>
+const d=__DATA__, $=x=>document.getElementById(x), esc=x=>String(x??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+const fmt=(n,k=2)=>Number.isFinite(n)?n.toFixed(k):'—', q=d.quality||{}, c=d.capture||{};
+$('quality').textContent=({passed:'通过',limited:'受限',failed:'失败'})[q.status]||q.status;$('quality').classList.add(q.status||'limited');
+$('meta').innerHTML=`<p>目标 <b>${esc(c.target?.exe||c.request?.exe||'未确认')}</b> · PID ${esc(c.target?.pid||'—')}</p><p class="muted">${esc(c.tool_version||c.tool)} · ${esc(c.start_utc||'')} → ${esc(c.stop_utc||'')}</p>`;
+$('issues').innerHTML=[...(q.errors||[]).map(x=>'错误：'+x),...(q.warnings||[]).map(x=>'限制：'+x)].map(x=>`<li>${esc(x)}</li>`).join('');
+const m=[['实际记录',fmt(q.actual_duration_s??d.duration_s)+' s'],['DX12 API 事件',q.target_api_events??'—'],['GPU 执行事件',q.target_gpu_events??'—'],['CPU 有效样本',q.cpu_samples??'—']];
+if(d.frame_stats_ms)m.push(['帧间隔 P95',fmt(d.frame_stats_ms.p95)+' ms'],['最差帧间隔',fmt(d.frame_stats_ms.max)+' ms']);
+$('metrics').innerHTML=m.map(([a,b])=>`<div class="metric">${a}<strong>${b}</strong></div>`).join('');
+$('findings').innerHTML=(d.findings||[]).map(f=>`<div class="evidence"><b>${esc(f.title)}</b> <small>${esc(f.certainty)}</small><p>${(f.evidence||[]).map(esc).join('<br>')}</p>${f.start_s!==undefined?`<button onclick="zoom(${f.start_s},${f.end_s})">${fmt(f.start_s,3)}–${fmt(f.end_s,3)} s</button>`:''}</div>`).join('');
+function table(id,headers,rows){$(id).innerHTML='<thead><tr>'+headers.map(h=>'<th>'+h+'</th>').join('')+'</tr></thead><tbody>'+rows.map(r=>'<tr>'+r.map(x=>'<td>'+x+'</td>').join('')+'</tr>').join('')+'</tbody>';}
+table('frames',['时间范围（秒）','帧间隔（ms）'],(d.slow_frames||[]).map(f=>[`<button onclick="zoom(${f.start_s},${f.end_s})">${fmt(f.start_s,3)}–${fmt(f.end_s,3)}</button>`,fmt(f.ms)]));
+table('cpu',['函数 / 模块','样本数','采样占比'],(d.cpu_hotspots||[]).map(r=>[esc(r.name)+'<br><small>'+esc(r.module)+'</small>',r.samples,fmt(r.sample_pct)+'%']));
+table('gpu',['队列','执行区间并集（ms）','记录区间内占比','事件数'],(d.queues||[]).map(r=>[esc(r.queue),fmt(r.busy_ms),fmt(r.busy_pct)+'%',r.events]));
+table('passes',['GPU 阶段（含嵌套）','帧耗时（ms）','均值（ms）'],(d.passes||[]).map(r=>[esc('　'.repeat(r.depth)+r.name),r.frame_ms.map(x=>fmt(x,3)).join(', '),fmt(r.mean_ms,3)]));
+$('files').innerHTML=(d.native_files||[]).map(f=>`<p><a href="${encodeURIComponent(f)}">${esc(f)}</a> · ${f.endsWith('.nsys-rep')?'Nsight Systems':'Nsight Graphics'}</p>`).join('')+'<p><a href="analysis.json">完整归一化数据</a> · <a href="capture.json">采集元数据</a></p>';
+$('origin').textContent=d.time_origin_ns??'未提供';$('details').textContent=JSON.stringify({capture:c,diagnostics:d.diagnostics},null,2);
+let left=0,right=d.duration_s||1, canvases=[];
+function zoom(a,b){let span=d.duration_s||1,pad=Math.max(.05,(b-a)*2);left=Math.max(0,a-pad);right=Math.min(span,b+pad);$('left').value=left/span*1000;$('right').value=right/span*1000;draw();$('charts').scrollIntoView({behavior:'smooth'});}
+function draw(){let span=d.duration_s||1;$('range').textContent=fmt(left,3)+'–'+fmt(right,3)+' s';for(const {canvas,series} of canvases){const w=canvas.clientWidth,h=canvas.clientHeight,r=window.devicePixelRatio||1;canvas.width=w*r;canvas.height=h*r;const ctx=canvas.getContext('2d');ctx.scale(r,r);ctx.fillStyle='#101a2b';ctx.fillRect(0,0,w,h);const values=series.values,n=values.length;ctx.fillStyle=series.kind==='cpu'?'#65a9f3':'#73d5ac';for(let i=Math.max(0,Math.floor(left/span*n));i<Math.min(n,Math.ceil(right/span*n));i++){let x=(i/n*span-left)/(right-left)*w,x2=((i+1)/n*span-left)/(right-left)*w;let v=Math.min(100,values[i]);ctx.fillRect(x,h-v/100*(h-8),Math.max(1,x2-x),v/100*(h-8));}}}
+for(const s of d.series||[]){const box=document.createElement('div');box.innerHTML='<p>'+esc(s.name)+'</p><canvas class="lane"></canvas>';$('lanes').appendChild(box);const canvas=box.querySelector('canvas');canvases.push({canvas,series:s});canvas.onmousemove=e=>{let t=left+e.offsetX/canvas.clientWidth*(right-left),i=Math.min(s.values.length-1,Math.floor(t/(d.duration_s||1)*s.values.length));$('hover').textContent=s.name+' · '+fmt(t,3)+' s · 覆盖率 '+fmt(s.values[i])+'%';};}
+if(!canvases.length)$('lanes').innerHTML='<p class="muted">没有通过校验的可视化时间线；详见采集质量和原生报告。</p>';
+for(const id of ['left','right'])$(id).oninput=()=>{const span=d.duration_s||1;left=+$('left').value/1000*span;right=+$('right').value/1000*span;if(right-left<span/1000)right=Math.min(span,left+span/1000);if(right<=left)left=Math.max(0,right-span/1000);draw();};
+$('reset').onclick=()=>{left=0;right=d.duration_s||1;$('left').value=0;$('right').value=1000;draw();};window.addEventListener('resize',draw);draw();
+</script></html>
