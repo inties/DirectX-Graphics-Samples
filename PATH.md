@@ -20,7 +20,8 @@
 | `vcpkg/` | 共用的 MSBuild 依赖集成配置；仓库根目录的 `vcpkg.json` 定义依赖。 |
 | `Assets/Bistro/` | Bistro 场景的源资源、加载资源和转换工具；来源与转换约束见 [资源说明](Assets/Bistro/README.md)。 |
 | `Samples/`、`TechniqueDemos/`、`Tools/` | 仓库其他 DirectX 示例、技术演示和工具。 |
-| `memory/`、`docs/adr/` | 长期记忆和架构决策记录；后者在有实际决策时创建。 |
+| `memory/` | 项目长期规则和事实的完整记忆。 |
+| `docs/` | 技术设计文档；`docs/adr/` 保存架构取舍、决策状态和取代关系。 |
 | `tmp/`、`outputs/` | 临时工作资料与需保留的非客户端成果；存放规则见 `AGENTS.md`。 |
 
 ## 外部工具定位
