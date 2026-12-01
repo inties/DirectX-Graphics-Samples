@@ -1,0 +1,22 @@
+# Signal an owner PR to the local Codex review worker; never run PR code here.
+name: Local Codex review request
+run-name: Review PR ${{ github.event.pull_request.number }} @ ${{ github.event.pull_request.head.sha }}
+on:
+  pull_request:
+    branches: [master]
+    types: [opened, reopened, synchronize, ready_for_review]
+permissions: {}
+concurrency:
+  group: local-review-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+jobs:
+  request:
+    if: >-
+      ${{ !github.event.pull_request.draft &&
+          github.actor == 'inties' &&
+          github.event.pull_request.user.login == 'inties' &&
+          github.event.pull_request.head.repo.full_name == github.repository }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 2
+    steps:
+      - run: echo 'Ready for the read-only Windows Codex worker.'
