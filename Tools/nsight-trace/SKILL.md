@@ -31,7 +31,6 @@ python scripts/trace.py run --pid <PID> --manual-stop --elevate
 python scripts/trace.py start <采集目录>
 python scripts/trace.py stop <采集目录>
 python scripts/trace.py status <采集目录>
-python scripts/trace.py open <采集目录>
 python scripts/report.py <已有采集目录>
 ```
 
@@ -78,4 +77,4 @@ Graphics 附加要求目标预先注入或初始化；普通已运行进程不�
 
 对话按“结论、关键证据与时间范围、影响和限制、报告与原生文件链接”的顺序回复。报告里的结论需要能定位到同一个原生文件及时间区间。符号缺失时只报告已有地址、模块和采样占比。
 
-HTML 提供质量状态、全段时间线、异常片段、CPU 热点、GPU 队列与阶段、原生 trace 入口。使用匹配版本的 `trace.py open` 打开原生报告，不依赖系统文件关联是否指向旧版 Nsight。
+HTML 提供质量状态、全段时间线、异常片段、CPU 热点、GPU 队列与阶段、原生 trace 入口。标明对应工具版本，原生文件可由使用者在 Nsight 中打开；采集脚本不启动 GUI，也不把 GUI 退出作为完成条件。

@@ -274,7 +274,7 @@ def main():
     run.add_argument('--output-root', type=Path, default=Path.cwd()/'outputs/nsight')
     run.add_argument('--work-root', type=Path, default=Path.cwd()/'tmp/nsight-trace')
     run.add_argument('--elevate', action='store_true')
-    for action in ('start', 'stop', 'status', 'open'):
+    for action in ('start', 'stop', 'status'):
         p = sub.add_parser(action)
         p.add_argument('run_dir', type=Path)
     worker = sub.add_parser('_worker')
@@ -295,11 +295,6 @@ def main():
         print(opts.action + ' requested')
     elif opts.action == 'status':
         print((opts.run_dir/'capture.json').read_text(encoding='utf-8'))
-    elif opts.action == 'open':
-        meta = json.loads((opts.run_dir/'capture.json').read_text(encoding='utf-8'))
-        tool = Path(meta['tool'])
-        ui = tool.parent.parent/'host-windows-x64/nsys-ui.exe' if meta['request']['backend']=='systems' else tool.with_name('ngfx-ui.exe')
-        subprocess.Popen([str(ui), str((opts.run_dir/meta['native_files'][0]).resolve())])
     elif opts.action == '_worker':
         collect(json.loads(opts.request.read_text(encoding='utf-8')))
     else:
