@@ -16,128 +16,222 @@
 #include "GraphicsCore.h"
 #include "CommandContext.h"
 #include "CommandListManager.h"
+#include <array>
+#include <algorithm>
 
 namespace
 {
-    ID3D12QueryHeap* sm_QueryHeap = nullptr;
-    ID3D12Resource* sm_ReadBackBuffer = nullptr;
-    uint64_t* sm_TimeStampBuffer = nullptr;
-    uint64_t sm_Fence = 0;
-    uint32_t sm_MaxNumTimers = 0;
-    uint32_t sm_NumTimers = 1;
-    uint64_t sm_ValidTimeStart = 0;
-    uint64_t sm_ValidTimeEnd = 0;
-    double sm_GpuTickDelta = 0.0;
+    constexpr uint32_t kBufferedFrames = 8;
+
+    struct QueueQueries
+    {
+        Microsoft::WRL::ComPtr<ID3D12QueryHeap> Heap;
+        Microsoft::WRL::ComPtr<ID3D12Resource> Readback;
+        std::vector<uint8_t> State;
+        std::vector<uint32_t> Used;
+        const uint64_t* Mapped = nullptr;
+        uint64_t Fence = 0;
+    };
+
+    struct QueryFrame
+    {
+        QueueQueries Queues[2];
+        uint64_t FrameIndex = 0;
+        bool Pending = false;
+    };
+
+    std::array<QueryFrame, kBufferedFrames> s_Frames;
+    QueryFrame* s_Recording = nullptr;
+    QueryFrame* s_Reading = nullptr;
+    uint32_t s_MaxTimers = 0;
+    uint32_t s_NumTimers = 1;
+    double s_TickSeconds[2] = {};
+
+    float ReadTime(const QueueQueries& queries, uint32_t timer, uint32_t queue)
+    {
+        if (!queries.Mapped || timer >= s_MaxTimers || queries.State[timer] != 3)
+            return 0.0f;
+        const uint64_t start = queries.Mapped[timer * 2];
+        const uint64_t end = queries.Mapped[timer * 2 + 1];
+        return end >= start ? float((end - start) * s_TickSeconds[queue]) : 0.0f;
+    }
 }
 
 void GpuTimeManager::Initialize(uint32_t MaxNumTimers)
 {
-    uint64_t GpuFrequency;
-    Graphics::g_CommandManager.GetCommandQueue()->GetTimestampFrequency(&GpuFrequency);
-    sm_GpuTickDelta = 1.0 / static_cast<double>(GpuFrequency);
-
-    D3D12_HEAP_PROPERTIES HeapProps;
-    HeapProps.Type = D3D12_HEAP_TYPE_READBACK;
-    HeapProps.CPUPageProperty = D3D12_CPU_PAGE_PROPERTY_UNKNOWN;
-    HeapProps.MemoryPoolPreference = D3D12_MEMORY_POOL_UNKNOWN;
-    HeapProps.CreationNodeMask = 1;
-    HeapProps.VisibleNodeMask = 1;
-
-    D3D12_RESOURCE_DESC BufferDesc;
-    BufferDesc.Dimension = D3D12_RESOURCE_DIMENSION_BUFFER;
-    BufferDesc.Alignment = 0;
-    BufferDesc.Width = sizeof(uint64_t) * MaxNumTimers * 2;
-    BufferDesc.Height = 1;
-    BufferDesc.DepthOrArraySize = 1;
-    BufferDesc.MipLevels = 1;
-    BufferDesc.Format = DXGI_FORMAT_UNKNOWN;
-    BufferDesc.SampleDesc.Count = 1;
-    BufferDesc.SampleDesc.Quality = 0;
-    BufferDesc.Layout = D3D12_TEXTURE_LAYOUT_ROW_MAJOR;
-    BufferDesc.Flags = D3D12_RESOURCE_FLAG_NONE;
-
-    ASSERT_SUCCEEDED(Graphics::g_Device->CreateCommittedResource( &HeapProps, D3D12_HEAP_FLAG_NONE, &BufferDesc,
-        D3D12_RESOURCE_STATE_COPY_DEST, nullptr, MY_IID_PPV_ARGS(&sm_ReadBackBuffer) ));
-    sm_ReadBackBuffer->SetName(L"GpuTimeStamp Buffer");
-
-    D3D12_QUERY_HEAP_DESC QueryHeapDesc;
-    QueryHeapDesc.Count = MaxNumTimers * 2;
-    QueryHeapDesc.NodeMask = 1;
-    QueryHeapDesc.Type = D3D12_QUERY_HEAP_TYPE_TIMESTAMP;
-    ASSERT_SUCCEEDED(Graphics::g_Device->CreateQueryHeap(&QueryHeapDesc, MY_IID_PPV_ARGS(&sm_QueryHeap)));
-    sm_QueryHeap->SetName(L"GpuTimeStamp QueryHeap");
-
-    sm_MaxNumTimers = (uint32_t)MaxNumTimers;
+    s_MaxTimers = MaxNumTimers;
+    for (uint32_t queue = 0; queue < 2; ++queue)
+    {
+        const auto type = queue ? D3D12_COMMAND_LIST_TYPE_COMPUTE : D3D12_COMMAND_LIST_TYPE_DIRECT;
+        uint64_t frequency = 0;
+        ASSERT_SUCCEEDED(Graphics::g_CommandManager.GetQueue(type).GetCommandQueue()->GetTimestampFrequency(&frequency));
+        s_TickSeconds[queue] = 1.0 / double(frequency);
+        for (auto& frame : s_Frames)
+        {
+            auto& queries = frame.Queues[queue];
+            queries.State.resize(MaxNumTimers);
+            queries.Used.reserve(MaxNumTimers);
+            D3D12_QUERY_HEAP_DESC heap = {};
+            heap.Count = MaxNumTimers * 2;
+            heap.Type = D3D12_QUERY_HEAP_TYPE_TIMESTAMP;
+            ASSERT_SUCCEEDED(Graphics::g_Device->CreateQueryHeap(&heap, IID_PPV_ARGS(&queries.Heap)));
+            const auto properties = CD3DX12_HEAP_PROPERTIES(D3D12_HEAP_TYPE_READBACK);
+            const auto buffer = CD3DX12_RESOURCE_DESC::Buffer(sizeof(uint64_t) * MaxNumTimers * 2);
+            ASSERT_SUCCEEDED(Graphics::g_Device->CreateCommittedResource(&properties, D3D12_HEAP_FLAG_NONE,
+                &buffer, D3D12_RESOURCE_STATE_COPY_DEST, nullptr, IID_PPV_ARGS(&queries.Readback)));
+            queries.Readback->SetName(L"Async GPU timing readback");
+        }
+    }
 }
 
 void GpuTimeManager::Shutdown()
 {
-    if (sm_ReadBackBuffer != nullptr)
-        sm_ReadBackBuffer->Release();
-
-    if (sm_QueryHeap != nullptr)
-        sm_QueryHeap->Release();
+    // Graphics::Shutdown has already idled the queues.
+    for (auto& frame : s_Frames)
+        for (auto& queries : frame.Queues)
+        {
+            queries.Readback.Reset();
+            queries.Heap.Reset();
+        }
+    s_Recording = s_Reading = nullptr;
 }
 
-uint32_t GpuTimeManager::NewTimer(void)
+uint32_t GpuTimeManager::NewTimer()
 {
-    return sm_NumTimers++;
+    return s_NumTimers++;
+}
+
+bool GpuTimeManager::BeginFrame(uint64_t FrameIndex)
+{
+    ASSERT(s_Recording == nullptr);
+    for (auto& frame : s_Frames)
+    {
+        if (frame.Pending)
+            continue;
+        frame.FrameIndex = FrameIndex;
+        for (auto& queries : frame.Queues)
+        {
+            std::fill(queries.State.begin(), queries.State.end(), uint8_t(0));
+            queries.Used.clear();
+            queries.Fence = 0;
+        }
+        s_Recording = &frame;
+        return true;
+    }
+    return false;
 }
 
 void GpuTimeManager::StartTimer(CommandContext& Context, uint32_t TimerIdx)
 {
-    Context.InsertTimeStamp(sm_QueryHeap, TimerIdx * 2);
+    if (!s_Recording || TimerIdx >= s_MaxTimers)
+        return;
+    const auto type = Context.GetCommandList()->GetType();
+    if (type != D3D12_COMMAND_LIST_TYPE_DIRECT && type != D3D12_COMMAND_LIST_TYPE_COMPUTE)
+        return;
+    const uint32_t queue = type == D3D12_COMMAND_LIST_TYPE_COMPUTE ? 1 : 0;
+    auto& queries = s_Recording->Queues[queue];
+    // Start in the first timed command list, avoiding an artificial CPU-update gap
+    // from submitting a standalone timestamp before any rendering work is ready.
+    if (queries.Used.empty() && TimerIdx != 0)
+        StartTimer(Context, 0);
+    if (queries.State[TimerIdx] == 0)
+        queries.Used.push_back(TimerIdx);
+    queries.State[TimerIdx] = 1;
+    Context.InsertTimeStamp(queries.Heap.Get(), TimerIdx * 2);
 }
 
 void GpuTimeManager::StopTimer(CommandContext& Context, uint32_t TimerIdx)
 {
-    Context.InsertTimeStamp(sm_QueryHeap, TimerIdx * 2 + 1);
+    if (!s_Recording || TimerIdx >= s_MaxTimers)
+        return;
+    const auto type = Context.GetCommandList()->GetType();
+    if (type != D3D12_COMMAND_LIST_TYPE_DIRECT && type != D3D12_COMMAND_LIST_TYPE_COMPUTE)
+        return;
+    auto& queries = s_Recording->Queues[type == D3D12_COMMAND_LIST_TYPE_COMPUTE ? 1 : 0];
+    if (queries.State[TimerIdx] != 1)
+        return;
+    Context.InsertTimeStamp(queries.Heap.Get(), TimerIdx * 2 + 1);
+    queries.State[TimerIdx] = 3;
 }
 
-void GpuTimeManager::BeginReadBack(void)
+void GpuTimeManager::EndFrame()
 {
-    Graphics::g_CommandManager.WaitForFence(sm_Fence);
-
-    D3D12_RANGE Range;
-    Range.Begin = 0;
-    Range.End = (sm_NumTimers * 2) * sizeof(uint64_t);
-    ASSERT_SUCCEEDED(sm_ReadBackBuffer->Map(0, &Range, reinterpret_cast<void**>(&sm_TimeStampBuffer)));
-
-    sm_ValidTimeStart = sm_TimeStampBuffer[0];
-    sm_ValidTimeEnd = sm_TimeStampBuffer[1];
-
-    // On the first frame, with random values in the timestamp query heap, we can avoid a misstart.
-    if (sm_ValidTimeEnd < sm_ValidTimeStart)
+    if (!s_Recording)
+        return;
+    for (uint32_t queue = 0; queue < 2; ++queue)
     {
-        sm_ValidTimeStart = 0ull;
-        sm_ValidTimeEnd = 0ull;
+        auto& queries = s_Recording->Queues[queue];
+        if (queries.Used.empty())
+            continue;
+        CommandContext& context = queue == 0 ? CommandContext::Begin() : ComputeContext::Begin(L"", true);
+        StopTimer(context, 0);
+        // CPU-only and disabled scopes have no queries. Resolving them is invalid in D3D12.
+        for (uint32_t timer : queries.Used)
+            if (queries.State[timer] == 3)
+                context.GetCommandList()->ResolveQueryData(queries.Heap.Get(), D3D12_QUERY_TYPE_TIMESTAMP,
+                    timer * 2, 2, queries.Readback.Get(), sizeof(uint64_t) * timer * 2);
+        queries.Fence = context.Finish();
     }
+    s_Recording->Pending = true;
+    s_Recording = nullptr;
 }
 
-void GpuTimeManager::EndReadBack(void)
+bool GpuTimeManager::BeginReadBack()
 {
-    // Unmap with an empty range to indicate nothing was written by the CPU
-    D3D12_RANGE EmptyRange = {};
-    sm_ReadBackBuffer->Unmap(0, &EmptyRange);
-    sm_TimeStampBuffer = nullptr;
+    ASSERT(s_Reading == nullptr);
+    QueryFrame* oldest = nullptr;
+    for (auto& frame : s_Frames)
+        if (frame.Pending && (!oldest || frame.FrameIndex < oldest->FrameIndex))
+            oldest = &frame;
+    if (!oldest)
+        return false;
+    for (const auto& queries : oldest->Queues)
+        if (queries.Fence && !Graphics::g_CommandManager.IsFenceComplete(queries.Fence))
+            return false;
 
-    CommandContext& Context = CommandContext::Begin();
-    Context.InsertTimeStamp(sm_QueryHeap, 1);
-    Context.ResolveTimeStamps(sm_ReadBackBuffer, sm_QueryHeap, sm_NumTimers * 2);
-    Context.InsertTimeStamp(sm_QueryHeap, 0);
-    sm_Fence = Context.Finish();
+    for (auto& queries : oldest->Queues)
+    {
+        if (!queries.Fence)
+            continue;
+        const D3D12_RANGE range = { 0, sizeof(uint64_t) * s_MaxTimers * 2 };
+        void* data = nullptr;
+        ASSERT_SUCCEEDED(queries.Readback->Map(0, &range, &data));
+        queries.Mapped = static_cast<const uint64_t*>(data);
+    }
+    s_Reading = oldest;
+    return true;
+}
+
+void GpuTimeManager::EndReadBack()
+{
+    ASSERT(s_Reading != nullptr);
+    for (auto& queries : s_Reading->Queues)
+    {
+        if (!queries.Mapped)
+            continue;
+        const D3D12_RANGE empty = {};
+        queries.Readback->Unmap(0, &empty);
+        queries.Mapped = nullptr;
+    }
+    s_Reading->Pending = false;
+    s_Reading = nullptr;
+}
+
+uint64_t GpuTimeManager::GetReadBackFrameIndex()
+{
+    return s_Reading->FrameIndex;
 }
 
 float GpuTimeManager::GetTime(uint32_t TimerIdx)
 {
-    ASSERT(sm_TimeStampBuffer != nullptr, "Time stamp readback buffer is not mapped");
-    ASSERT(TimerIdx < sm_NumTimers, "Invalid GPU timer index");
-
-    uint64_t TimeStamp1 = sm_TimeStampBuffer[TimerIdx * 2];
-    uint64_t TimeStamp2 = sm_TimeStampBuffer[TimerIdx * 2 + 1];
-
-    if (TimeStamp1 < sm_ValidTimeStart || TimeStamp2 > sm_ValidTimeEnd || TimeStamp2 <= TimeStamp1 )
+    if (!s_Reading)
         return 0.0f;
+    if (TimerIdx == 0)
+        return ReadTime(s_Reading->Queues[0], 0, 0);
+    return ReadTime(s_Reading->Queues[0], TimerIdx, 0) + ReadTime(s_Reading->Queues[1], TimerIdx, 1);
+}
 
-    return static_cast<float>(sm_GpuTickDelta * (TimeStamp2 - TimeStamp1));
+float GpuTimeManager::GetComputeFrameTime()
+{
+    return s_Reading ? ReadTime(s_Reading->Queues[1], 0, 1) : 0.0f;
 }

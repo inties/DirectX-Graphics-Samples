@@ -29,11 +29,16 @@ namespace GpuTimeManager
     void StartTimer(CommandContext& Context, uint32_t TimerIdx);
     void StopTimer(CommandContext& Context, uint32_t TimerIdx);
 
-    // Bookend all calls to GetTime() with Begin/End which correspond to Map/Unmap.  This
-    // needs to happen either at the very start or very end of a frame.
-    void BeginReadBack(void);
-    void EndReadBack(void);
+    // A busy query ring skips profiling for this frame instead of waiting for the GPU.
+    bool BeginFrame(uint64_t FrameIndex);
+    void EndFrame(void);
 
-    // Returns the time in milliseconds between start and stop queries
+    // Drain completed frames in order. Never map or reuse a slot before both queues finish.
+    bool BeginReadBack(void);
+    void EndReadBack(void);
+    uint64_t GetReadBackFrameIndex(void);
+
+    // Returns seconds. Timer 0 is the graphics frame interval; missing scopes return zero.
     float GetTime(uint32_t TimerIdx);
+    float GetComputeFrameTime(void);
 }

@@ -353,13 +353,17 @@ void glTF::Asset::ProcessMaterials( json& materials )
 
     for (json::iterator it = materials.begin(); it != materials.end(); ++it)
     {
-        glTF::Material material;
+        glTF::Material material = {};
         json& thisMaterial = it.value();
 
         material.index = materialIdx++;
         material.flags = 0;
         material.alphaCutoff = floatToHalf(0.5f);
         material.normalTextureScale = 1.0f;
+        // Core glTF defaults also apply to materials without a PBR block.
+        std::fill_n(material.baseColorFactor, 4, 1.0f);
+        material.metallicFactor = 1.0f;
+        material.roughnessFactor = 1.0f;
 
         if (thisMaterial.find("alphaMode") != thisMaterial.end())
         {
@@ -379,15 +383,6 @@ void glTF::Asset::ProcessMaterials( json& materials )
         if (thisMaterial.find("pbrMetallicRoughness") != thisMaterial.end())
         {
             json& metallicRoughness = thisMaterial.at("pbrMetallicRoughness");
-
-            material.baseColorFactor[0] = 1.0f;
-            material.baseColorFactor[1] = 1.0f;
-            material.baseColorFactor[2] = 1.0f;
-            material.baseColorFactor[3] = 1.0f;
-            material.metallicFactor = 1.0f;
-            material.roughnessFactor = 1.0f;
-            for (uint32_t i = 0; i < Material::kNumTextures; ++i)
-                material.textures[i] = nullptr;
 
             if (metallicRoughness.find("baseColorFactor") != metallicRoughness.end())
                 ReadFloats(metallicRoughness.at("baseColorFactor"), material.baseColorFactor);

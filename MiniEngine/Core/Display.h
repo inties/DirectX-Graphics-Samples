@@ -21,6 +21,7 @@ namespace Display
     void Shutdown(void);
     void Resize(uint32_t width, uint32_t height);
     void Present(void);
+    bool IsVSyncEnabled(void);
 }
 
 namespace Graphics

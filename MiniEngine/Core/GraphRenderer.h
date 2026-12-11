@@ -30,4 +30,8 @@ namespace GraphRenderer
 
     void SetSelectedIndex(uint32_t selectedIndex);
 
+    // Values are chronological, Count is a power of two. Negative values leave gaps.
+    void DrawHistory(GraphicsContext& Context, const float* Values, uint32_t Count,
+        const D3D12_VIEWPORT& Viewport, float MaxValue, Color LineColor, bool Background);
+
 } // namespace GraphRenderer
