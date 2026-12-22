@@ -1,0 +1,14 @@
+Checks: >
+  -*,
+  bugprone-use-after-move,
+  bugprone-dangling-handle,
+  bugprone-sizeof-expression,
+  bugprone-suspicious-memset-usage,
+  bugprone-integer-division,
+  bugprone-misplaced-widening-cast,
+  performance-for-range-copy,
+  performance-unnecessary-copy-initialization,
+  performance-move-const-arg
+HeaderFilterRegex: '.*[\\/]MiniEngine[\\/](Core|Model|ModelViewer|SceneViewer)[\\/].*'
+SystemHeaders: false
+WarningsAsErrors: ''
