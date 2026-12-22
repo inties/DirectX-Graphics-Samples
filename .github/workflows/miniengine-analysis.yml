@@ -6,18 +6,34 @@ on:
     branches: [ci/miniengine-analysis]
 permissions:
   contents: read
+concurrency:
+  group: miniengine-analysis-${{ github.ref }}
+  cancel-in-progress: true
 jobs:
   analysis:
     runs-on: windows-2022
-    timeout-minutes: 45
+    timeout-minutes: 20
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v6
         with:
           persist-credentials: false
-      - name: Check Windows toolchain
-        shell: pwsh
+          sparse-checkout: MiniEngine
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+          path: baseline
+          ref: ${{ github.event.pull_request.base.sha || 'master' }}
+          sparse-checkout: MiniEngine/Core
+      - name: Analyze Core against base
+        shell: cmd
         run: |
-          clang-tidy --version
-          if ($LASTEXITCODE) { exit $LASTEXITCODE }
-          nuget help | Select-Object -First 2
-          & "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe" -latest -products '*' -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
+          for /f "usebackq tokens=*" %%i in (`"%ProgramFiles(x86)%\Microsoft Visual Studio\Installer\vswhere.exe" -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath`) do set "VSROOT=%%i"
+          call "%VSROOT%\VC\Auxiliary\Build\vcvars64.bat" || exit /b 1
+          clang-tidy --version || exit /b 1
+          python MiniEngine\Tools\analyze.py --base baseline\MiniEngine
+      - uses: actions/upload-artifact@v6
+        if: always()
+        with:
+          name: core-analysis
+          path: analysis-results/
+          if-no-files-found: error
