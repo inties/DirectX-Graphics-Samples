@@ -4,6 +4,7 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 import argparse
 import json
+import os
 import re
 import subprocess
 import sys
@@ -39,7 +40,7 @@ def parse(core, output):
 def scan(engine, out):
     core = (engine / "Core").resolve()
     out.mkdir(parents=True, exist_ok=True)
-    flags = ["/std:c++17", "/EHsc", "/MD", "/DNDEBUG", "/DRELEASE",
+    flags = ["/std:c++17", "/EHsc", "/MD", "/DUNICODE", "/D_UNICODE", "/DNDEBUG", "/DRELEASE",
              "/D_GAMING_DESKTOP", "/D__WRL_NO_DEFAULT_LIB__", "/I."]
     def run(pair):
         tool, name = pair
@@ -63,6 +64,8 @@ def scan(engine, out):
         raise SystemExit("Analysis incomplete. See individual logs.")
     rows = sorted({row for _, data in results for row in data})
     (out / "warnings.json").write_text(json.dumps(rows, indent=2), encoding="utf-8")
+    for row in rows[:4]:
+        print("Sample", row[:4])
     print("REPORT", out, len(results), "runs", len(rows), "warnings",
           Counter(r[2] for r in rows))
     return rows
@@ -86,6 +89,7 @@ if __name__ == "__main__":
     parser.add_argument("--out", type=Path, default=Path("analysis-results"))
     args = parser.parse_args()
     subprocess.run(["clang-tidy", "--verify-config", "--config-file=" + str(CONFIG)], check=True)
+    os.environ["VSLANG"] = "1033"
     head = scan(ENGINE, args.out / "head")
     if args.base:
         base = scan(args.base, args.out / "base")
@@ -95,4 +99,14 @@ if __name__ == "__main__":
             print(f"MiniEngine/Core/{path}:{line} {rule} {msg}")
         blocked = sum(row[2] in BLOCK for row in new)
         print("TOTAL", len(new), "new,", blocked, "blocking")
+        if summary := os.getenv("GITHUB_STEP_SUMMARY"):
+            with open(summary, "a", encoding="utf-8") as report:
+                print("## MiniEngine Core (x64)\n", file=report)
+                print(f"{len(FILES)} translation units per tool, per revision. "
+                      f"Base {len(base)}, head {len(head)}, new {len(new)}, blocking {blocked}.\n", file=report)
+                print("| Rule | Head | New | Blocks on increase |\n|---|---:|---:|---|", file=report)
+                counts = Counter(row[2] for row in head)
+                delta = Counter(row[2] for row in new)
+                for rule in sorted(counts):
+                    print(f"| {rule} | {counts[rule]} | {delta[rule]} | {rule in BLOCK} |", file=report)
         sys.exit(int(bool(blocked)))
