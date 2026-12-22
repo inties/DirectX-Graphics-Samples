@@ -25,7 +25,7 @@ def parse(core, output):
     for line in output.splitlines():
         if m := MS.match(line):
             path, number, rule, msg = m.groups()
-        elif m := LLVM.match(line):
+        elif m := LLVM.match(re.sub(r"\((\d+),(\d+)\): warning:", r":\1:\2: warning:", line)):
             path, number, msg, rule = m.groups()
         else:
             continue
@@ -93,14 +93,16 @@ def verify_tools():
         core = Path(temp).resolve()
         source = core / "probe.cpp"
         source.write_text("""
-#include <cstring>
-void clear_buffer(char *p) { std::memset(p, 16, 0); }
+#include <utility>
+struct Item { int value; };
+void consume(Item);
+int moved() { Item item{42}; consume(std::move(item)); return item.value; }
 int read_null() { int *p = nullptr; return *p; }
 """, encoding="utf-8")
         for cmd, expected in [
             (["cl", "/nologo", "/FC", "/W4", "/analyze:only", "/c", source.name], "C6011"),
             (["clang-tidy", "--config-file=" + str(CONFIG), source.name, "--",
-              "--driver-mode=cl", "/EHsc"], "bugprone-suspicious-memset-usage"),
+              "--driver-mode=cl", "/EHsc"], "bugprone-use-after-move"),
         ]:
             output = subprocess.check_output(cmd, cwd=core, stderr=subprocess.STDOUT,
                                              text=True, errors="replace")
