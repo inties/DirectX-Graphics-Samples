@@ -1,0 +1,23 @@
+name: MiniEngine analysis
+on:
+  pull_request:
+  workflow_dispatch:
+  push:
+    branches: [ci/miniengine-analysis]
+permissions:
+  contents: read
+jobs:
+  analysis:
+    runs-on: windows-2022
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Check Windows toolchain
+        shell: pwsh
+        run: |
+          clang-tidy --version
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          nuget help | Select-Object -First 2
+          & "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe" -latest -products '*' -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
