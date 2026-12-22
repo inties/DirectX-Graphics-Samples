@@ -34,6 +34,8 @@ def parse(core, output):
             continue
         lines = source.read_text(encoding="utf-8-sig", errors="replace").splitlines()
         code = lines[int(number)-1].strip() if 0 < int(number) <= len(lines) else ""
+        # MSVC appends a line-number trace that changes when unrelated lines move.
+        msg = re.sub(r":\s*Lines:.*$", "", msg).strip().replace(str(core), "<Core>")
         yield (source.relative_to(core).as_posix(), int(number), rule, msg, code)
 
 
@@ -83,6 +85,34 @@ def additions(base, head):
             yield row
 
 
+
+def verify_tools():
+    """Check both diagnostic formats and the regression gate against disposable code."""
+    from tempfile import TemporaryDirectory
+    with TemporaryDirectory() as temp:
+        core = Path(temp).resolve()
+        source = core / "probe.cpp"
+        source.write_text("""
+#include <cstring>
+void clear_buffer(char *p) { std::memset(p, 16, 0); }
+int read_null() { int *p = nullptr; return *p; }
+""", encoding="utf-8")
+        for cmd, expected in [
+            (["cl", "/nologo", "/FC", "/W4", "/analyze:only", "/c", source.name], "C6011"),
+            (["clang-tidy", "--config-file=" + str(CONFIG), source.name, "--",
+              "--driver-mode=cl", "/EHsc"], "bugprone-suspicious-memset-usage"),
+        ]:
+            output = subprocess.check_output(cmd, cwd=core, stderr=subprocess.STDOUT,
+                                             text=True, errors="replace")
+            rows = list(parse(core, output))
+            if not any(row[2] == expected and row[2] in BLOCK for row in additions([], rows)):
+                raise SystemExit(f"Missing blocking diagnostic {expected}\n{output[:1600]}")
+            shifted = [(p, n + 1, *rest) for p, n, *rest in rows]
+            if list(additions(rows, shifted)) or len(list(additions(rows, rows + shifted))) != len(rows):
+                raise SystemExit("Warning baseline comparison failed")
+            print("PASS", expected, "and baseline checks")
+
+
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()
     parser.add_argument("--base", type=Path, help="MiniEngine directory in base checkout")
@@ -90,6 +120,7 @@ if __name__ == "__main__":
     args = parser.parse_args()
     subprocess.run(["clang-tidy", "--verify-config", "--config-file=" + str(CONFIG)], check=True)
     os.environ["VSLANG"] = "1033"
+    verify_tools()
     head = scan(ENGINE, args.out / "head")
     if args.base:
         base = scan(args.base, args.out / "base")
