@@ -1,0 +1,98 @@
+"""Run from a VS x64 developer shell with Python 3.10+ and LLVM on PATH."""
+from collections import Counter
+from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
+import argparse
+import json
+import re
+import subprocess
+import sys
+
+ENGINE = Path(__file__).resolve().parents[1]
+CONFIG = ENGINE / ".clang-tidy"
+FILES = ("CommandSignature", "CommandAllocatorPool", "DescriptorHeap",
+         "DynamicDescriptorHeap", "GpuBuffer", "LinearAllocator",
+         "BuddyAllocator", "RootSignature", "CommandListManager")
+BLOCK = {"C6001", "C6011", "C6101", "C6201", "C6385", "C6386", "C6387",
+         "bugprone-use-after-move", "bugprone-dangling-handle",
+         "bugprone-suspicious-memset-usage"}
+MS = re.compile(r"^(.+?)\((\d+)(?:,\d+)?\)\s*:\s*warning (C\d+)\s*:\s*(.*)")
+LLVM = re.compile(r"^(.+?):(\d+):\d+: warning: (.*) \[([^\]]+)\]$")
+
+
+def parse(core, output):
+    for line in output.splitlines():
+        if m := MS.match(line):
+            path, number, rule, msg = m.groups()
+        elif m := LLVM.match(line):
+            path, number, msg, rule = m.groups()
+        else:
+            continue
+        source = (core / path).resolve()
+        if not source.is_relative_to(core):
+            continue
+        lines = source.read_text(encoding="utf-8-sig", errors="replace").splitlines()
+        code = lines[int(number)-1].strip() if 0 < int(number) <= len(lines) else ""
+        yield (source.relative_to(core).as_posix(), int(number), rule, msg, code)
+
+
+def scan(engine, out):
+    core = (engine / "Core").resolve()
+    out.mkdir(parents=True, exist_ok=True)
+    flags = ["/std:c++17", "/EHsc", "/MD", "/DNDEBUG", "/DRELEASE",
+             "/D_GAMING_DESKTOP", "/D__WRL_NO_DEFAULT_LIB__", "/I."]
+    def run(pair):
+        tool, name = pair
+        src = name + ".cpp"
+        if tool == "msvc":
+            cmd = ["cl", "/nologo", "/FC", "/W4", "/analyze:only", "/c", *flags, src]
+        else:
+            cmd = ["clang-tidy", "--config-file=" + str(CONFIG), src, "--",
+                   "--driver-mode=cl", *flags]
+        p = subprocess.run(cmd, cwd=core, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                           text=True, errors="replace")
+        (out / f"{tool}-{name}.log").write_text(p.stdout, encoding="utf-8")
+        if p.returncode:
+            print(tool, src, "FAILED", p.returncode, flush=True)
+            print("\n".join(x for x in p.stdout.splitlines() if "error" in x.lower())[:800])
+        return p.returncode, list(parse(core, p.stdout))
+
+    with ThreadPoolExecutor(max_workers=3) as pool:
+        results = list(pool.map(run, [(t, n) for t in ("msvc", "tidy") for n in FILES]))
+    if any(status for status, _ in results):
+        raise SystemExit("Analysis incomplete. See individual logs.")
+    rows = sorted({row for _, data in results for row in data})
+    (out / "warnings.json").write_text(json.dumps(rows, indent=2), encoding="utf-8")
+    print("REPORT", out, len(results), "runs", len(rows), "warnings",
+          Counter(r[2] for r in rows))
+    return rows
+
+
+def additions(base, head):
+    def key(row):
+        path, _, rule, msg, code = row
+        return path, rule, msg, code
+    known = Counter(map(key, base))
+    for row in head:
+        if known[key(row)]:
+            known[key(row)] -= 1
+        else:
+            yield row
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--base", type=Path, help="MiniEngine directory in base checkout")
+    parser.add_argument("--out", type=Path, default=Path("analysis-results"))
+    args = parser.parse_args()
+    subprocess.run(["clang-tidy", "--verify-config", "--config-file=" + str(CONFIG)], check=True)
+    head = scan(ENGINE, args.out / "head")
+    if args.base:
+        base = scan(args.base, args.out / "base")
+        new = list(additions(base, head))
+        (args.out / "new.json").write_text(json.dumps(new, indent=2), encoding="utf-8")
+        for path, line, rule, msg, _ in new:
+            print(f"MiniEngine/Core/{path}:{line} {rule} {msg}")
+        blocked = sum(row[2] in BLOCK for row in new)
+        print("TOTAL", len(new), "new,", blocked, "blocking")
+        sys.exit(int(bool(blocked)))
